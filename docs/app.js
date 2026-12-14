@@ -163,7 +163,7 @@ let query = "";
 let entryOpen = false;
 let showCalendar = false;
 let showMenu = false;
-let showMore = false;
+let confirmDelete = false;
 let direction = "out";
 let editing = null;
 let draft = { date: "", payee: "", amount: "", check: "" };
@@ -333,6 +333,7 @@ function paintBook() {
   if (showCalendar && tab === "register") header.append(calendar(rows));
   const main = el("main", { class: "shell" }, [header, tabs(), body(rows, bal, asOf)]);
   app.append(main);
+  if (entryOpen) app.append(lineDialog());
 }
 
 function menuButton() {
@@ -362,9 +363,9 @@ function upcoming(rows) {
           if (item.amount == null) {
             editing = null;
             direction = "out";
-            draft = { date: item.due, payee: item.payee, amount: "", check: "" };
+            draft = { date: item.due, payee: item.payee, amount: "", check: "", category: categorize(item.payee, "out") };
             entryOpen = true;
-            showMore = true;
+            confirmDelete = false;
             tab = "register";
             paint();
             return;
@@ -528,60 +529,109 @@ function startEdit(row) {
     date: row.lineDate,
     payee: row.payee,
     amount: ((direction === "in" ? row.inCents : row.outCents) / 100).toFixed(2),
-    check: row.checkNo || ""
+    check: row.checkNo || "",
+    category: row.category || categoryOf(row)
   };
   entryOpen = true;
-  showMore = true;
+  confirmDelete = false;
   tab = "register";
   paint();
 }
 
-function entryForm() {
-  if (!entryOpen) {
-    return el("form", { class: "dock" }, [
-      el("button", { class: "add-line", type: "button", onclick: () => {
-        editing = null;
-        direction = "out";
-        draft = { date: todayIso(), payee: "", amount: "", check: "" };
-        entryOpen = true;
-        showMore = false;
-        paint();
-      } }, ["Add a line"])
-    ]);
-  }
-  const amount = el("input", { class: "field", inputmode: "decimal", placeholder: "Amount", "aria-label": "Amount", value: draft.amount });
-  const payee = el("input", { class: "field", placeholder: "Who was it?", "aria-label": "Who was it?", value: draft.payee });
-  const date = el("input", { class: "field", type: "date", value: draft.date || todayIso(), "aria-label": "Date" });
-  const check = el("input", { class: "field", placeholder: "Check #", value: draft.check, "aria-label": "Check number" });
-  amount.addEventListener("input", () => { draft.amount = amount.value; });
-  payee.addEventListener("input", () => { draft.payee = payee.value; });
-  date.addEventListener("input", () => { draft.date = date.value; });
-  check.addEventListener("input", () => { draft.check = check.value; });
-  const form = el("form", { class: "dock", onsubmit: (event) => {
-    event.preventDefault();
-    const payload = {
-      date: (showMore ? date.value : draft.date) || todayIso(),
+function closeLine() {
+  if (busy) return;
+  entryOpen = false;
+  editing = null;
+  confirmDelete = false;
+  paint();
+}
+
+function categoryChoices() {
+  const names = new Set(SPEND.map((item) => item[0]));
+  ["Other", "Ro-Mac", "St. Joe Express", "Deposits", "Rewards", "Other income"].forEach((name) => names.add(name));
+  (book.lines || []).forEach((line) => { if (line.category) names.add(line.category); });
+  return [...names].sort((a, b) => a.localeCompare(b));
+}
+
+function chosenCategory(payee, flowName, category) {
+  const trimmed = (category || "").trim();
+  if (!trimmed) return "";
+  if (trimmed.toLowerCase() === categorize(payee, flowName).toLowerCase()) return "";
+  return trimmed;
+}
+
+function lineDialog() {
+  const amount = el("input", { class: "field", inputmode: "decimal", placeholder: "0.00", value: draft.amount, required: "true" });
+  const payee = el("input", { class: "field", placeholder: "Who was it?", value: draft.payee, required: "true" });
+  const date = el("input", { class: "field", type: "date", value: draft.date || todayIso(), required: "true" });
+  const check = el("input", { class: "field", placeholder: "Debit, ACH, or a check number", value: draft.check });
+  const category = el("input", { class: "field", list: "categories", value: draft.category || "" });
+  const list = el("datalist", { id: "categories" }, categoryChoices().map((name) => el("option", { value: name })));
+  function read() {
+    return {
+      date: date.value,
       payee: payee.value,
-      check: showMore ? check.value : draft.check,
+      check: check.value,
+      category: category.value,
+      amount: amount.value,
       payment: direction === "out" ? amount.value : "",
       deposit: direction === "in" ? amount.value : ""
     };
+  }
+  const form = el("form", { onsubmit: (event) => {
+    event.preventDefault();
+    const payload = read();
     if (editing) saveEdit(payload);
     else addLine(payload);
-  } }, [amount]);
-  form.append(el("div", { class: "entry-row" }, [
-    payee,
-    el("button", { class: "dir " + direction, type: "button", onclick: () => { direction = direction === "out" ? "in" : "out"; draft.amount = amount.value; draft.payee = payee.value; paint(); } }, [direction === "out" ? "Out" : "In"])
+  }});
+  form.append(el("div", { class: "split" }, [
+    el("button", { type: "button", class: direction === "out" ? "on-out" : "", onclick: () => { draft = Object.assign(read(), { amount: amount.value, category: category.value }); direction = "out"; paint(); } }, ["Withdrawal"]),
+    el("button", { type: "button", class: direction === "in" ? "on-in" : "", onclick: () => { draft = Object.assign(read(), { amount: amount.value, category: category.value }); direction = "in"; paint(); } }, ["Deposit"])
   ]));
-  if (showMore) form.append(el("div", { class: "entry-row" }, [date, check]));
-  const actions = el("div", { class: "entry-row" }, [
-    el("button", { class: "add-line grow", type: "submit" }, [busy ? "Saving…" : editing ? "Save" : "Add"]),
-    el("button", { class: "text-btn", type: "button", onclick: () => { showMore = !showMore; draft.amount = amount.value; draft.payee = payee.value; paint(); } }, [showMore ? "Less" : "More"]),
-    el("button", { class: "text-btn", type: "button", onclick: () => { entryOpen = false; editing = null; paint(); } }, ["Hide"])
+  form.append(
+    el("label", {}, [el("span", {}, ["Date"]), date]),
+    el("label", {}, [el("span", {}, ["Amount"]), amount]),
+    el("label", {}, [el("span", {}, ["Description"]), payee]),
+    el("label", {}, [el("span", {}, ["Number"]), check]),
+    el("label", {}, [el("span", {}, ["Category"]), category]),
+    list
+  );
+  form.append(el("button", { class: "add-line", type: "submit" }, [busy ? "Saving…" : editing ? "Save" : "Add"]));
+  if (editing && confirmDelete) {
+    form.append(el("p", { class: "note" }, ["Delete " + draft.payee + "?"]));
+    form.append(el("div", { class: "entry-row" }, [
+      el("button", { class: "add-line grow", type: "button", style: "background:var(--clay)", onclick: () => removeLine(editing) }, ["Delete"]),
+      el("button", { class: "text-btn", type: "button", onclick: () => { confirmDelete = false; draft = read(); paint(); } }, ["Keep"])
+    ]));
+  } else if (editing) {
+    form.append(el("button", { class: "danger", type: "button", onclick: () => { confirmDelete = true; draft = read(); paint(); } }, ["Delete"]));
+  }
+  if (status && status !== "Saving…" && status !== "Saved") form.append(el("p", { class: "note bad" }, [status]));
+  const box = el("div", { class: "dialog", role: "dialog", "aria-label": editing ? "Edit line" : "New line" }, [
+    el("div", { class: "dialog-head" }, [
+      el("h2", {}, [editing ? "Edit line" : "New line"]),
+      el("button", { class: "icon-btn", type: "button", "aria-label": "Close", onclick: closeLine }, ["×"])
+    ]),
+    el("p", { class: "muted" }, ["The book balance updates from this line forward."]),
+    form
   ]);
-  if (editing) actions.append(el("button", { class: "text-btn", type: "button", style: "color:var(--clay)", onclick: () => removeLine(editing) }, ["Remove"]));
-  form.append(actions);
-  return form;
+  const shade = el("div", { class: "shade", onclick: (event) => { if (event.target === shade) closeLine(); } }, [box]);
+  setTimeout(() => amount.focus(), 0);
+  return shade;
+}
+
+function entryForm() {
+  return el("form", { class: "dock" }, [
+    el("button", { class: "add-line", type: "button", onclick: () => {
+      editing = null;
+      direction = "out";
+      confirmDelete = false;
+      draft = { date: todayIso(), payee: "", amount: "", check: "", category: "" };
+      entryOpen = true;
+      status = "";
+      paint();
+    } }, ["Add a line"])
+  ]);
 }
 
 function billList() {
@@ -623,6 +673,11 @@ function spendView(rows) {
 }
 
 async function addLine(draftLine) {
+  draft.date = draftLine.date;
+  draft.payee = draftLine.payee;
+  draft.check = draftLine.check || "";
+  draft.category = draftLine.category || "";
+  draft.amount = direction === "in" ? draftLine.deposit : draftLine.payment;
   const payeeName = draftLine.payee.trim();
   const outCents = dollarsToCents(draftLine.payment) || 0;
   const inCents = dollarsToCents(draftLine.deposit) || 0;
@@ -636,7 +691,15 @@ async function addLine(draftLine) {
   paint();
   try {
     await loadBook();
-    book.lines.push({ id: uid(), lineDate: draftLine.date, payee: payeeName, checkNo: (draftLine.check || "").trim(), outCents, inCents });
+    book.lines.push({
+      id: uid(),
+      lineDate: draftLine.date,
+      payee: payeeName,
+      checkNo: (draftLine.check || "").trim(),
+      outCents,
+      inCents,
+      category: chosenCategory(payeeName, direction, draftLine.category)
+    });
     await saveBook("Add " + payeeName);
     status = "Saved";
     entryOpen = false;
@@ -648,6 +711,11 @@ async function addLine(draftLine) {
   paint();
 }
 async function saveEdit(draftLine) {
+  draft.date = draftLine.date;
+  draft.payee = draftLine.payee;
+  draft.check = draftLine.check || "";
+  draft.category = draftLine.category || "";
+  draft.amount = direction === "in" ? draftLine.deposit : draftLine.payment;
   const payeeName = draftLine.payee.trim();
   const outCents = dollarsToCents(draftLine.payment) || 0;
   const inCents = dollarsToCents(draftLine.deposit) || 0;
@@ -669,6 +737,9 @@ async function saveEdit(draftLine) {
     line.checkNo = (draftLine.check || "").trim();
     line.outCents = outCents;
     line.inCents = inCents;
+    const category = chosenCategory(payeeName, direction, draftLine.category);
+    if (category) line.category = category;
+    else delete line.category;
     await saveBook("Update " + payeeName);
     status = "Saved";
     entryOpen = false;
@@ -697,5 +768,9 @@ async function removeLine(id) {
   busy = false;
   paint();
 }
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && entryOpen) closeLine();
+});
 
 paint();
